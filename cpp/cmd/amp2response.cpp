@@ -259,7 +259,7 @@ public:
     const Eigen::MatrixXd grad;
     const Eigen::VectorXd pervolume_bvalues; // from the gradient table
     size_t count;
-    // variables supplied to LM algo 
+    // variables supplied to LM algo
     Eigen::VectorXd amplitudes, bvalues, cos_inclination, sin_inclination, pervoxel_noise;
     const Image<float> grad_dev;
     const Image<float> noise_map;
@@ -306,14 +306,14 @@ public:
       Image<float> noise_map_copy = S.noise_map;
       // if no rbc is performed, noise_std = 0
       double noise = 0.0;
-      // create vector of spatially varying/ voxel-dependent noise level (noise_std)
+      // create vector of spatially varying noise level (noise_std)
       if (S.noise_map.valid()) {
         assign_pos_of(amp_image, 0, 3).to(noise_map_copy);
         const double noise_estimate = static_cast<double>(noise_map_copy.value());
         // estimate the noise standard deviation from noise map
         noise = noise_estimate / add_noise_bias(0.0, 1.0);
       }
-      // vector of per voxel noise levels (noise estimate is shared across all volumes for a given voxel position)
+      // noise level for a voxel position shared across all volumes
       pervoxel_noise.push_back(noise);
 
       for (size_t i = 0; i != S.dirs.rows(); ++i) {
@@ -343,6 +343,8 @@ protected:
   Eigen::MatrixXd rotated_dirs_azin;
 
   void append(Eigen::VectorXd &shared, const std::vector<double> &accumulate) {
+    if (accumulate.empty())
+      return;
     const Eigen::Index s_length = shared.size();
     shared.conservativeResize(s_length + accumulate.size());
     for (Eigen::Index n = 0; n < accumulate.size(); ++n)
@@ -371,7 +373,7 @@ struct LMFunctor {
   // number of data points
   int values() const { return signal.size(); }
 
-  // deriative for the rician bias correction 
+  // deriative for the rician bias correction
   inline double deriv_noise(double estimate, double noise_std) const {
     if (noise_std <= 0)
       return 1.0;
@@ -392,7 +394,7 @@ struct LMFunctor {
     double s0 = std::exp(x[0]);
 
     // sigmoid function for alpha (constrained to [0,1])
-    double alpha = 1.0/(1.0 + std::exp(-x[n-1]));
+    double alpha = 1.0 / (1.0 + std::exp(-x[n - 1]));
 
     for (size_t i = 0; i < signal.size(); ++i) {
       if (n == 3) {
@@ -420,8 +422,8 @@ struct LMFunctor {
   int df(const Eigen::VectorXd &x, Eigen::MatrixXd &fjac) const {
     // logarithmic parameterisation:
     double s0 = std::exp(x[0]);
-    //double alpha = std::exp(x[n - 1]);
-    double alpha = 1.0/(1.0 + std::exp(-x[n-1]));
+    // double alpha = std::exp(x[n - 1]);
+    double alpha = 1.0 / (1.0 + std::exp(-x[n - 1]));
 
     for (size_t i = 0; i < signal.size(); ++i) {
       const double b = bval[i];
@@ -441,7 +443,7 @@ struct LMFunctor {
           const double dfbiased_df = deriv_noise(estimate, noise);
           fjac(i, 0) = -dfbiased_df * estimate;
           fjac(i, 1) = dfbiased_df * estimate * alpha * std::pow(bD, alpha);
-          fjac(i, 2) = dfbiased_df * estimate * std::pow(bD, alpha) * std::log(bD) * alpha*(1.0 - alpha);
+          fjac(i, 2) = dfbiased_df * estimate * std::pow(bD, alpha) * std::log(bD) * alpha * (1.0 - alpha);
         } else {
           const double dfbiased_df = deriv_noise(s0, noise);
           fjac(i, 0) = -dfbiased_df * s0;
@@ -457,7 +459,7 @@ struct LMFunctor {
           double Drad = std::exp(x[2]);
           const double diffusivity = Dax * (cel * cel) + Drad * (sel * sel);
           const double bD = b * diffusivity;
- 
+
           // d(biased_estimate)/d(param) = d(biased_estimate)/d(estimate) * d(estimate)/d(param)
           const double estimate = s0 * std::exp(-std::pow(bD, alpha));
           const double dfbiased_df = deriv_noise(estimate, noise);
@@ -467,7 +469,7 @@ struct LMFunctor {
                        (cel * cel) * Dax;
           fjac(i, 2) = dfbiased_df * alpha * estimate * std::pow(b, alpha) * std::pow(diffusivity, alpha - 1.0) *
                        (sel * sel) * Drad;
-          fjac(i, 3) = dfbiased_df * estimate * std::pow(bD, alpha) * std::log(bD) * alpha*(1.0 - alpha);
+          fjac(i, 3) = dfbiased_df * estimate * std::pow(bD, alpha) * std::log(bD) * alpha * (1.0 - alpha);
         } else {
           const double dfbiased_df = deriv_noise(s0, noise);
           fjac(i, 0) = -dfbiased_df * s0;
@@ -476,7 +478,7 @@ struct LMFunctor {
       }
     }
 
-    if (!fjac.allFinite()){
+    if (!fjac.allFinite()) {
       TRACE;
     }
     return 0;
@@ -728,9 +730,11 @@ void run() {
 
     const int num_volumes = shared.dirs.rows();
     Eigen::VectorXd noise_std(num_voxels * num_volumes);
-    for (int i = 0; i < num_voxels; ++i) {
-      for (size_t j = 0; j != num_volumes; ++j) {
-        noise_std[i * num_volumes + j] = shared.pervoxel_noise[i];
+    if (shared.pervoxel_noise.size() != 0) {
+      for (int i = 0; i < num_voxels; ++i) {
+        for (size_t j = 0; j != num_volumes; ++j) {
+          noise_std[i * num_volumes + j] = shared.pervoxel_noise[i];
+        }
       }
     }
 
@@ -744,7 +748,7 @@ void run() {
     const std::string tissue_name = response_stem.rfind("response_", 0) == 0 ? response_stem.substr(9) : response_stem;
     const auto noise_output_path =
         response_output_path.parent_path() / ("noise_" + tissue_name + response_output_path.extension().string());
-    File::Matrix::save_vector(shared.pervoxel_noise, noise_output_path);
+    File::Matrix::save_vector(noise_std, noise_output_path);
 
     // levenberg-marquart solver:
     LMFunctor functor(
@@ -811,10 +815,10 @@ void run() {
     INFO("levenberg-marquardt solver completed in " + std::to_string(lm.iter) + " iterations");
 
     // convert the parameters back to the original space:
-    for (int i = 0; i < responses.size()-1;++i){
-      responses[i]=std::exp(responses[i]);
+    for (int i = 0; i < responses.size() - 1; ++i) {
+      responses[i] = std::exp(responses[i]);
     }
-    responses[nparam-1] = 1.0 / (1.0 + std::exp(-responses[nparam-1]));
+    responses[nparam - 1] = 1.0 / (1.0 + std::exp(-responses[nparam - 1]));
 
     // save se response file, i.e. 'SE ...'
     if (responses.size() == 3) {
